@@ -1,4 +1,4 @@
-"""ClinicFlow AI backend (FastAPI). LOCAL PROTOTYPE: not deployed, no WhatsApp."""
+"""ClinicFlow AI backend (FastAPI): website chat, dashboard, WhatsApp webhook."""
 import logging
 from contextlib import asynccontextmanager
 
@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import scheduler
 from .config import get_settings
 from .db import clear_ref_cache, close_pool, conn, fetch_one, init_pool
-from .routers import admin, auth, chat, inbox, public, staff
+from .routers import admin, auth, chat, inbox, public, staff, whatsapp
 from .services import llm
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -63,6 +63,7 @@ app.include_router(public.router)
 app.include_router(auth.router)
 app.include_router(staff.router)
 app.include_router(inbox.router)
+app.include_router(whatsapp.router)
 app.include_router(admin.router)
 
 

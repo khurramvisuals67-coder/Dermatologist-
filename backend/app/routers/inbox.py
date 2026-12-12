@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..db import conn, fetch_all, fetch_one
 from ..security import require_staff
-from ..services import convctl
+from ..services import convctl, whatsapp
 
 router = APIRouter(prefix="/api", tags=["inbox (staff)"], dependencies=[Depends(require_staff)])
 
@@ -93,7 +93,9 @@ def messages(sid: uuid.UUID, after_seq: int = 0):
         msgs = fetch_all(c, """select seq, role, content, intent, sender, created_at from chat_messages
                                where session_id=%s and seq > %s and role <> 'system' order by seq limit 500""", (sid, after_seq))
         ev = fetch_all(c, "select actor, action, detail, created_at from conversation_events where session_id=%s order by created_at", (sid,))
-        return {"messages": msgs, "events": ev, "conversation": convctl.get_conversation(c, sid)}
+        failed = fetch_all(c, """select body, error, created_at from wa_outbox where session_id=%s and status='failed'
+                                 order by created_at desc limit 3""", (sid,))
+        return {"messages": msgs, "events": ev, "conversation": convctl.get_conversation(c, sid), "failed_deliveries": failed}
 
 
 class ReplyIn(BaseModel):
@@ -105,7 +107,9 @@ class ReplyIn(BaseModel):
 def reply(sid: uuid.UUID, body: ReplyIn, login: str = Depends(require_staff)):
     with conn() as c:
         who = _actor(c, body.actor, login)
-        return _errors(lambda: convctl.staff_reply(c, sid, body.text, who))
+        res = _errors(lambda: convctl.staff_reply(c, sid, body.text, who))
+    whatsapp.kick()                                  # send now (after the commit); the scheduler retries if it fails
+    return res
 
 
 class ModeIn(BaseModel):

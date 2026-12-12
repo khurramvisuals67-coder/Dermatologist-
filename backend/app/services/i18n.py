@@ -41,6 +41,11 @@ T: dict[str, dict[str, str]] = {
         "roman_ur": "Main medical mashwara, diagnosis, dawaiyon, alamaat, hamal ya yeh batane ki halat mein nahi hoon ke koi treatment aapke liye theek hai ya nahi. Barah-e-karam clinic ke doctor se seedha baat karein. Aap {phone} par call kar sakte hain, ya main appointment ki request mein madad kar sakta hoon.",
         "ur": "میں طبی مشورہ، تشخیص، ادویات، علامات، حمل یا یہ بتانے کی پوزیشن میں نہیں ہوں کہ کوئی علاج آپ کے لیے درست ہے یا نہیں۔ براہِ کرم کلینک کے ڈاکٹر سے براہِ راست بات کریں۔ آپ {phone} پر کال کر سکتے ہیں، یا میں اپائنٹمنٹ کی درخواست میں مدد کر سکتا ہوں۔",
     },
+    "wa_unsupported": {
+        "en": "I can only read text messages here. Please type your question, or call {phone}.".replace("{phone}", "the clinic"),
+        "roman_ur": "Main yahan sirf likhe hue paigham parh sakta hoon. Barah-e-karam apna sawal likh kar bhejein.",
+        "ur": "میں یہاں صرف تحریری پیغام پڑھ سکتا ہوں۔ براہِ کرم اپنا سوال لکھ کر بھیجیں۔",
+    },
     "needs_consult": {
         "en": "I understand. The doctor needs to see you to suggest the right treatment for this. I can book a consultation for you, or you can call {phone}. You can also look through our treatments and prices.",
         "roman_ur": "Main samajh gaya. Is ke liye sahi treatment batane ke liye doctor ka dekhna zaroori hai. Main aap ki consultation book kar sakta hoon, ya aap {phone} par call karein. Aap hamare treatments aur qeematein bhi dekh sakte hain.",

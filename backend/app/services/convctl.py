@@ -168,6 +168,8 @@ def staff_reply(c, session_id, text: str, actor: str) -> dict:
     elif not sess["assigned_to"]:
         c.execute("update chat_sessions set assigned_to=%s, assigned_at=now() where id=%s", (actor, session_id))
     c.execute("update chat_sessions set last_message_at=now(), staff_read_seq=greatest(staff_read_seq, %s) where id=%s", (msg["seq"], session_id))
+    from . import whatsapp
+    whatsapp.enqueue_for_session(c, session_id, text, "staff")        # a WhatsApp patient receives it on WhatsApp
     return {"seq": msg["seq"], "mode_changed_to": changed}
 
 
@@ -178,7 +180,7 @@ def mark_read(c, session_id) -> None:
 
 # ------------------------------------------------------------------ reads
 _SELECT = """
-select s.id, s.contact_name, s.contact_phone, s.is_registered, s.patient_id, s.language, s.mode, s.mode_source, s.paused_until,
+select s.id, (s.wa_id is not null) as is_whatsapp, s.contact_name, s.contact_phone, s.is_registered, s.patient_id, s.language, s.mode, s.mode_source, s.paused_until,
        s.assigned_to, s.assigned_at, s.last_message_at, s.created_at, p.full_name as patient_name,
        (select count(*) from chat_messages m where m.session_id=s.id and m.role='user' and m.seq > s.staff_read_seq) as unread,
        (select m.content from chat_messages m where m.session_id=s.id and m.role in ('user','assistant','staff')

@@ -45,3 +45,6 @@ The Supabase project already has the tables and data. For a brand-new project ru
 - The repository must not contain `.env` files or patient data (`.gitignore` excludes them, and `backend/scripts/_register_private.py` and `dermatologist/` stay on your PC).
 - The test verification code is not real authentication; replace it with a real OTP (WhatsApp/SMS) before production.
 - Only one backend replica: do not scale out until rate limits and the scheduler lock use a shared store.
+
+## WhatsApp
+See **WHATSAPP.md** (extra Railway variables: WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID). The webhook address is the Railway one: /api/whatsapp/webhook.

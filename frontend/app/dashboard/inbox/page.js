@@ -73,6 +73,7 @@ export default function Inbox() {
                 {c.needs_staff && <span className="pill high">Needs reply</span>}
                 {c.assigned_to && <span className="tiny muted">→ {c.assigned_to}</span>}
                 {c.is_registered && <span className="tiny muted">Patient</span>}
+                {c.is_whatsapp && <span className="pill wa">WhatsApp</span>}
               </div>
             </button>))}
         </div>
@@ -94,12 +95,12 @@ function AddStaff({ onAdded }) {
 function Thread({ sid, staff, actor, onChanged }) {
   const [conv, setConv] = useState(null); const [items, setItems] = useState([]); const [text, setText] = useState("");
   const [msg, setMsg] = useState(null); const [busy, setBusy] = useState(false); const [mins, setMins] = useState("");
-  const last = useRef(0); const bottom = useRef(null); const events = useRef([]);
+  const last = useRef(0); const bottom = useRef(null); const events = useRef([]); const [failed, setFailed] = useState([]);
 
   const pull = useCallback(async (first) => {
     try {
       const r = await api(`/api/inbox/${sid}/messages?after_seq=${first ? 0 : last.current}`);
-      setConv(r.conversation); events.current = r.events;
+      setConv(r.conversation); events.current = r.events; setFailed(r.failed_deliveries || []);
       if (first) { setItems(r.messages); } else if (r.messages.length) { setItems((p) => [...p, ...r.messages.filter((m) => !p.some((x) => x.seq === m.seq))]); }
       if (r.messages.length) last.current = r.messages[r.messages.length - 1].seq;
       if (r.conversation.unread > 0) { await api(`/api/inbox/${sid}/read`, { method: "POST" }); onChanged(); }
@@ -130,7 +131,7 @@ function Thread({ sid, staff, actor, onChanged }) {
         <div className="grow">
           <h2 style={{ margin: 0 }}>{who(conv)}</h2>
           <div className="tiny muted">
-            {conv.contact_phone || "Phone not given"}{conv.is_registered && " · registered patient"}
+            {conv.is_whatsapp && <span className="pill wa" style={{ marginRight: 6 }}>WhatsApp</span>}{conv.contact_phone || "Phone not given"}{conv.is_registered && " · registered patient"}
             {conv.patient_id && <> · <Link href={`/dashboard/patients/${conv.patient_id}`}>Open patient record</Link></>}
           </div>
         </div>
@@ -160,6 +161,7 @@ function Thread({ sid, staff, actor, onChanged }) {
             <option value="">Nobody</option>{staff.map((s) => <option key={s.id}>{s.name}</option>)}</select></label>
       </div>
       <Msg m={msg} />
+      {failed.length > 0 && <div className="alert err">A message to this patient could not be delivered on WhatsApp: {failed[0].error}. WhatsApp only allows free-text replies within 24 hours of the patient's last message. Ask the patient to message again, or call them.</div>}
 
       <div className="tmsgs">
         {timeline.map((x, i) => x.e ? <div key={"e" + i} className="ev">{EVENT_TEXT[x.e.action](x.e)} · {fmtDateTime(x.e.created_at)}</div> : (

@@ -25,3 +25,5 @@ def post_update(c, appt: dict, kind: str, reason: str | None = None) -> None:
     c.execute("insert into chat_messages (session_id, role, content, intent, record_ids) values (%s,'assistant',%s,'appointment_update',%s)",
               (sid, text, '{"appointment_id": "%s"}' % appt["id"]))
     c.execute("update chat_sessions set last_message_at=now() where id=%s", (sid,))
+    from . import whatsapp
+    whatsapp.enqueue_for_session(c, sid, text, "system")             # confirmed / cancelled / rescheduled reaches WhatsApp too

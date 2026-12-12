@@ -102,6 +102,7 @@ td{padding:10px;border-bottom:1px solid #efece5;vertical-align:top} tr:last-chil
 
 /* ---------- conversation control: inbox + global AI switch ---------- */
 .pill.ai_auto{background:var(--green-l);color:var(--green)} .pill.human_only{background:#e3ecfb;color:#2757a3}
+.pill.wa{background:#dcf8c6;color:#1b6b3a}
 .pill.ai_paused{background:var(--amber-l);color:var(--amber)} .pill.shared{background:#e8e2f6;color:#5b3fa0}
 .ai-global{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 4px 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;font:inherit;font-weight:700;font-size:14px;cursor:pointer;text-align:left}
 .ai-global small{display:block;width:100%;font-weight:400;font-size:11px;color:#b8d6d2}

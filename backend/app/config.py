@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     # LOCAL TEST patient identity check for the chatbot (NOT production authentication).
     patient_test_otp: str = "123456"
 
+    # WhatsApp Cloud API (Meta). Leave empty to run the website chat only.
+    whatsapp_verify_token: str = ""          # any secret string you choose; type the same one in Meta's webhook setup
+    whatsapp_app_secret: str = ""            # Meta app > Settings > Basic > App secret (verifies the webhook signature)
+    whatsapp_access_token: str = ""          # permanent System User token (whatsapp_business_messaging)
+    whatsapp_phone_number_id: str = ""       # WhatsApp > API Setup > Phone number ID
+    whatsapp_api_version: str = "v23.0"
+    whatsapp_graph_base: str = "https://graph.facebook.com"
+    whatsapp_messages_per_minute: int = 20   # per sender; the excess is ignored
+
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
     scheduler_interval_minutes: int = 15

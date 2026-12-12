@@ -89,6 +89,9 @@ def start_background():
     sched = BackgroundScheduler(timezone=s.timezone)
     sched.add_job(job, "interval", minutes=s.scheduler_interval_minutes, id="followup_checks",
                   next_run_time=datetime.now(s.tz) + timedelta(seconds=5), max_instances=1, coalesce=True)
+    if s.whatsapp_access_token and s.whatsapp_phone_number_id:
+        from .services import whatsapp
+        sched.add_job(whatsapp.flush_outbox, "interval", seconds=10, id="whatsapp_outbox", max_instances=1, coalesce=True)
     sched.start()
     return sched
 
