@@ -1,0 +1,64 @@
+"""Configuration. All secrets come from environment variables / .env (never from frontend code)."""
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore")
+
+    # Supabase PostgreSQL connection string (Project Settings > Database > Connection string).
+    # The backend connects with owner credentials, so Row Level Security (deny-all for the
+    # browser roles) never blocks it, and no database key ever reaches the frontend.
+    database_url: str = "postgresql://postgres@localhost:5432/postgres"
+
+    # Groq. The model id is NOT hard-coded: set GROQ_MODEL to the 120B model available to you.
+    groq_api_key: str = ""
+    groq_model: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    # auto = use Groq when key + model are set, else deterministic mock; groq = require Groq; mock = never call Groq
+    llm_mode: str = "auto"
+    llm_timeout_seconds: float = 8.0
+    llm_max_retry_wait_seconds: float = 3.0         # wait at most this long before retrying a rate-limited call
+
+    # Capacity / abuse protection for many patients chatting at once
+    db_pool_min: int = 2
+    db_pool_max: int = 20
+    rate_limit_messages_per_minute: int = 30        # per chat session
+    rate_limit_ip_per_minute: int = 120             # per client IP, all public endpoints
+    rate_limit_new_sessions_per_hour: int = 30      # per client IP
+    verify_attempts_per_10_min: int = 5             # per chat session (stops guessing the test code)
+    session_ttl_hours: int = 168                    # a chat session unused for this long can no longer be opened
+    trust_proxy_headers: bool = False               # set true only behind a reverse proxy you control (reads X-Forwarded-For)
+    llm_max_calls_per_session: int = 8              # cap on Groq calls per chat session PER HOUR (token budget)
+    max_open_requests_per_phone: int = 3            # live future chatbot appointments one phone number may hold
+
+    # LOCAL TEST staff login (the production system should use Supabase Auth or similar).
+    staff_username: str = "doctor"
+    staff_password: str = "change-me"
+    jwt_secret: str = "dev-secret-change-me"
+    jwt_hours: int = 12
+
+    # LOCAL TEST patient identity check for the chatbot (NOT production authentication).
+    patient_test_otp: str = "123456"
+
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    scheduler_enabled: bool = True
+    scheduler_interval_minutes: int = 15
+    timezone: str = "Asia/Karachi"
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
+    def llm_enabled(self) -> bool:
+        if self.llm_mode == "mock":
+            return False
+        return bool(self.groq_api_key and self.groq_model)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

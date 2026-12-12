@@ -1,0 +1,25 @@
+.env
+.env.local
+node_modules/
+.next/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# server logs written by start.ps1
+logs/
+*.log
+backend/.env.*
+
+# --- never upload: virtualenvs, secrets, private patient data, local tooling ---
+.venv/
+venv/
+backend/.venv/
+*.bak
+.env.*
+!.env.example
+!frontend/.env.local.example
+backend/scripts/_register_private.py
+dermatologist/
+.vercel/
+.railway/

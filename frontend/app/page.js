@@ -1,0 +1,17 @@
+import Link from "next/link";
+export default function Home() {
+  return (
+    <main className="home">
+      <div className="home-card">
+        <div className="brand-mark">CF</div>
+        <h1>ClinicFlow AI</h1>
+        <p className="muted">Dr. Sidra Arif, Aesthetic Physician, Jhelum · local prototype</p>
+        <div className="home-links">
+          <Link className="btn primary lg" href="/chat">Patient chat</Link>
+          <Link className="btn lg" href="/dashboard">Doctor dashboard</Link>
+        </div>
+        <p className="tiny muted">Test build: not deployed, no WhatsApp. Data marked TEST / needs review must be confirmed by the clinic.</p>
+      </div>
+    </main>
+  );
+}
