@@ -10,6 +10,7 @@ export default function Home() {
           <Link className="btn primary lg" href="/chat">Patient chat</Link>
           <Link className="btn lg" href="/dashboard">Doctor dashboard</Link>
         </div>
+        <p className="tiny muted"><Link href="/privacy">Privacy policy</Link></p>
         <p className="tiny muted">Test build: not deployed, no WhatsApp. Data marked TEST / needs review must be confirmed by the clinic.</p>
       </div>
     </main>
