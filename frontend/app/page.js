@@ -1,4 +1,5 @@
 import Link from "next/link";
+import WhatsAppButton from "../components/WhatsAppButton";
 export default function Home() {
   return (
     <main className="home">
@@ -9,6 +10,7 @@ export default function Home() {
         <div className="home-links">
           <Link className="btn primary lg" href="/chat">Patient chat</Link>
           <Link className="btn lg" href="/dashboard">Doctor dashboard</Link>
+          <WhatsAppButton className="btn wa lg" />
         </div>
         <p className="tiny muted"><Link href="/privacy">Privacy policy</Link></p>
         <p className="tiny muted">Test build: not deployed, no WhatsApp. Data marked TEST / needs review must be confirmed by the clinic.</p>

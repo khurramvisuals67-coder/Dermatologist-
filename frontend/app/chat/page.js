@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import WhatsAppButton from "../../components/WhatsAppButton";
 import { api } from "../../lib/api";
 
 const GREETING = "Assalam o Alaikum! Welcome. How can I help you today?";
@@ -101,7 +102,7 @@ export default function Chat() {
       <div className="chat-box">
         <div className="chat-head">
           <div><h1>Dr. Sidra Arif</h1><small>Aesthetic Physician · Jhelum · Virtual assistant (test build)</small></div>
-          <div className="row"><button className="btn sm" onClick={() => setIdent((v) => !v)} title="Demo: WhatsApp will do this automatically">My number</button><button className="btn sm" onClick={newChat}>New chat</button><Link className="btn sm" href="/">Home</Link></div>
+          <div className="row"><button className="btn sm" onClick={() => setIdent((v) => !v)} title="Demo: WhatsApp will do this automatically">My number</button><WhatsAppButton className="btn wa sm" label="WhatsApp" /><button className="btn sm" onClick={newChat}>New chat</button><Link className="btn sm" href="/">Home</Link></div>
         </div>
         {ident && sess && <IdentifyBar sess={sess} onDone={() => setIdent(false)} />}
         <div className="msgs">

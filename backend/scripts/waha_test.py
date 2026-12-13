@@ -30,7 +30,9 @@ ATTEMPTS: dict[str, int] = {}
 FAILS: list[str] = []
 NEW, BOOK, RETRY = "923991240001@c.us", "923991240002@c.us", "923991240500@c.us"
 LID_KNOWN, LID_PHONE, LID_UNKNOWN = "77001122334455@lid", "923991240003", "77009999999999@lid"
-TEST_IDS = [NEW, BOOK, RETRY, LID_KNOWN, LID_UNKNOWN, LID_PHONE + "@c.us", "77005555555555@lid"]
+STALE, OLD, CHATTY, WARNED, FLOOD, MEDIA = (f"9239912406{i:02d}@c.us" for i in range(1, 7))
+CAP = {"v": "NONE"}
+TEST_IDS = [NEW, BOOK, RETRY, LID_KNOWN, LID_UNKNOWN, LID_PHONE + "@c.us", "77005555555555@lid", STALE, OLD, CHATTY, WARNED, FLOOD, MEDIA]
 
 
 class FakeWaha(BaseHTTPRequestHandler):
@@ -42,6 +44,9 @@ class FakeWaha(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("x-api-key") != KEY:
             return self._out(401, {"message": "Unauthorized"})
+        if self.path == "/api/sessions/default":
+            return self._out(200, {"name": "default", "status": "WORKING", "me": {"id": "923330000000@c.us", "pushName": "Clinic",
+                                   "reachoutTimelock": None, "messageCapping": {"cappingStatus": CAP["v"], "totalQuota": -1, "usedQuota": 0}}})
         if self.path.startswith("/api/default/lids/"):
             lid = unquote(self.path.rsplit("/", 1)[1])
             return self._out(200, {"lid": lid, "pn": (LID_PHONE + "@c.us") if lid == LID_KNOWN else None})
@@ -73,10 +78,10 @@ def check(name, cond, extra=""):
         FAILS.append(name)
 
 
-def event(chat_id, text=None, mid=None, from_me=False, media=False, data=None, kind="message", session="default"):
+def event(chat_id, text=None, mid=None, from_me=False, media=False, data=None, kind="message", session="default", age=0):
     return {"id": "evt_" + uuid.uuid4().hex, "timestamp": int(time.time() * 1000), "event": kind, "session": session,
             "me": {"id": "923330000000@c.us", "pushName": "Clinic"}, "engine": "GOWS",
-            "payload": {"id": mid or f"false_{chat_id}_{uuid.uuid4().hex[:12].upper()}", "timestamp": int(time.time()), "from": chat_id,
+            "payload": {"id": mid or f"false_{chat_id}_{uuid.uuid4().hex[:12].upper()}", "timestamp": int(time.time()) - age, "from": chat_id,
                         "fromMe": from_me, "source": "app", "to": "923330000000@c.us", "body": text or "", "hasMedia": media,
                         "ack": 1, "_data": data or {"Info": {"PushName": "Test Person"}}}}
 
@@ -107,7 +112,7 @@ def main():
     env = dict(os.environ, WAHA_URL="http://127.0.0.1:8005", WAHA_API_KEY=KEY, WAHA_WEBHOOK_SECRET=SECRET, WHATSAPP_PROVIDER="auto",
                WHATSAPP_ACCESS_TOKEN="", WHATSAPP_PHONE_NUMBER_ID="", SCHEDULER_ENABLED="true",
                RATE_LIMIT_IP_PER_MINUTE="100000", PYTHONIOENCODING="utf-8",
-               WAHA_TYPING_MIN_SECONDS="1", WAHA_TYPING_MAX_SECONDS="2.5", WAHA_GAP_MIN_SECONDS="1", WAHA_GAP_MAX_SECONDS="2")
+               WAHA_TYPING_MIN_SECONDS="1", WAHA_TYPING_MAX_SECONDS="2.5", WAHA_GAP_MIN_SECONDS="1", WAHA_GAP_MAX_SECONDS="2", WAHA_HEALTH_CACHE_SECONDS="1")
     fake = ThreadingHTTPServer(("127.0.0.1", 8005), FakeWaha)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     log = open(ROOT.parent / "logs" / "waha_test.log", "a", encoding="utf-8")
@@ -204,7 +209,79 @@ def main():
 
         # --- WAHA not ready (422) -> retried
         post(http, event(RETRY, "hi"))
-        check("WAHA session not ready (422): retried and delivered", wait_for(lambda: sent_to(RETRY), 45) and ATTEMPTS[RETRY] >= 2, str(ATTEMPTS))
+        check("WAHA session not ready (422): retried and delivered", wait_for(lambda: sent_to(RETRY), 45) and ATTEMPTS[RETRY] >= 2,
+              str(db.execute("select status, attempts, error, next_attempt_at, now() from wa_outbox where wa_id=%s", (RETRY,)).fetchall()))
+
+        # ===== number-safety rules =====
+        r = http.get("/api/whatsapp/link").json()
+        check("public wa.me link uses the connected number", r.get("available") and r.get("link") == "https://wa.me/923330000000?text=Hi", str(r))
+        check("status needs a staff login", http.get("/api/whatsapp/status").status_code == 401)
+        st = http.get("/api/whatsapp/status", headers=staff).json()
+        check("status: connected, no limits", st.get("level") == "ok" and st.get("status") == "WORKING", str(st))
+
+        post(http, event(STALE, "hi", age=3600)); time.sleep(5)
+        cnt = db.execute("select count(*) from chat_messages m join chat_sessions s on s.id=m.session_id where s.wa_id=%s and m.role='user'", (STALE,)).fetchone()[0]
+        check("1-hour-old message (backlog): saved for staff, NO auto-reply", not sent_to(STALE) and cnt == 1, f"sent={sent_to(STALE)} saved={cnt}")
+
+        def chat_with_reply(cid):
+            post(http, event(cid, "hi")); wait_for(lambda: sent_to(cid))
+            return db.execute("select id from chat_sessions where wa_id=%s", (cid,)).fetchone()[0]
+
+        def staff_says(sid, text):
+            return http.post(f"/api/inbox/{sid}/reply", json={"text": text}, headers=staff).status_code
+
+        def outbox_status(cid, text):
+            row = db.execute("select status, error from wa_outbox where wa_id=%s and body=%s order by created_at desc limit 1", (cid, text)).fetchone()
+            return row or (None, None)
+
+        sid = chat_with_reply(OLD)
+        db.execute("update chat_messages set created_at = now() - interval '8 days' where session_id=%s and role='user'", (sid,))
+        staff_says(sid, "Reminder about your visit")
+        wait_for(lambda: outbox_status(OLD, "Reminder about your visit")[0] == "failed", 20)
+        st_, err = outbox_status(OLD, "Reminder about your visit")
+        check("staff message to a patient silent for 8 days is held back (with the reason)", st_ == "failed" and "last wrote 8 day" in (err or "") and len(sent_to(OLD)) == 1, f"{st_} {err}")
+        th = http.get(f"/api/inbox/{sid}/messages", headers=staff).json()
+        check("Inbox shows why it was not sent", th["failed_deliveries"] and "last wrote" in th["failed_deliveries"][0]["error"])
+
+        sid = chat_with_reply(CHATTY)
+        for k in range(3):
+            staff_says(sid, f"Message {k + 1}")
+            wait_for(lambda k=k: len(sent_to(CHATTY)) >= k + 2, 20)
+        staff_says(sid, "Message 4")
+        wait_for(lambda: outbox_status(CHATTY, "Message 4")[0] == "failed", 20)
+        st_, err = outbox_status(CHATTY, "Message 4")
+        check("max 4 messages in a row without an answer: the 5th is held back", len(sent_to(CHATTY)) == 4 and st_ == "failed" and "already 4" in (err or ""), f"sent={len(sent_to(CHATTY))} {st_} {err}")
+        post(http, event(CHATTY, "ok thanks")); time.sleep(1)
+        staff_says(sid, "Message 5")
+        check("after the patient answers, staff can write again", wait_for(lambda: outbox_status(CHATTY, "Message 5")[0] == "sent", 20))
+
+        sid = chat_with_reply(WARNED)
+        db.execute("update chat_messages set created_at = now() - interval '2 days' where session_id=%s and role='user'", (sid,))
+        CAP["v"] = "FIRST_WARNING"; time.sleep(2)
+        st = http.get("/api/whatsapp/status?refresh=true", headers=staff).json()
+        check("WhatsApp warning is detected and shown", st.get("level") == "caution" and "FIRST" in (st.get("capping") or ""), str(st))
+        staff_says(sid, "Follow-up after 2 days")
+        wait_for(lambda: outbox_status(WARNED, "Follow-up after 2 days")[0] == "failed", 20)
+        st_, err = outbox_status(WARNED, "Follow-up after 2 days")
+        check("under a warning, staff messages only reach people who wrote in the last 24 h", st_ == "failed" and "limit 1" in (err or ""), f"{st_} {err}")
+        CAP["v"] = "NONE"; time.sleep(2)
+
+        for k in range(16):
+            post(http, event(FLOOD, "hi"))
+        wait_for(lambda: (db.execute("select mode from chat_sessions where wa_id=%s", (FLOOD,)).fetchone() or [""])[0] == "human_only", 60)
+        time.sleep(3)
+        mode = db.execute("select mode from chat_sessions where wa_id=%s", (FLOOD,)).fetchone()[0]
+        check("flood/bot (16 messages in a burst): AI stops for that chat, staff decide", mode == "human_only" and len(sent_to(FLOOD)) < 16, f"mode={mode} replies={len(sent_to(FLOOD))}")
+
+        post(http, event(MEDIA, media=True)); wait_for(lambda: sent_to(MEDIA))
+        post(http, event(MEDIA, media=True)); post(http, event(MEDIA, media=True)); time.sleep(6)
+        check("3 photos in a row get ONE 'please type' notice, not three", len(sent_to(MEDIA)) == 1, str(len(sent_to(MEDIA))))
+
+        sid_m = db.execute("select id from chat_sessions where wa_id=%s", (MEDIA,)).fetchone()[0]
+        db.execute("insert into wa_outbox (session_id, wa_id, body, source, status, route) values (%s,%s,'FOREIGN','staff','queued','waha:someone-else')", (sid_m, MEDIA))
+        time.sleep(15)
+        left = db.execute("select status from wa_outbox where wa_id=%s and body='FOREIGN'", (MEDIA,)).fetchall()
+        check("messages queued by ANOTHER backend/number are never sent by this one", not [m for m in SENT if m["text"] == "FOREIGN"] and left == [("queued",)], str(left))
 
         s = http.post("/api/chat/sessions").json()
         r = http.post("/api/chat/message", json={"session_id": s["session_id"], "message": "hydrafacial price"}, headers={"X-Session-Token": s["token"]}).json()

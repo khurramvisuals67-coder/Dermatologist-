@@ -2,10 +2,11 @@
 import json
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
 from ..config import get_settings
+from ..security import require_staff
 from ..services import whatsapp as wa
 
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp (Meta / WAHA webhooks)"])
@@ -61,3 +62,25 @@ async def receive_waha(request: Request, background: BackgroundTasks, token: str
     if messages:
         background.add_task(wa.handle_batch, messages)
     return {"ok": True}
+
+
+@router.get("/link")
+def chat_link():
+    """Public: the clinic's WhatsApp 'click to chat' link (wa.me), so patients always write first. Only when WAHA is connected."""
+    h = wa.waha_health()
+    if not h.get("configured") or h.get("status") != "WORKING" or not h.get("number"):
+        return {"available": False}
+    return {"available": True, "number": h["number"], "link": f"https://wa.me/{h['number']}?text=Hi"}
+
+
+@router.get("/status", dependencies=[Depends(require_staff)])
+def status(refresh: bool = False):
+    """Staff: connection and WhatsApp's limits on the number (capping / reach-out timelock), plus what the bot held back."""
+    from ..db import conn, fetch_one
+    h = wa.waha_health(force=refresh)
+    with conn() as c:
+        q = fetch_one(c, """select count(*) filter (where status='sent' and sent_at > now() - interval '1 hour') as sent_hour,
+                                   count(*) filter (where status='failed' and created_at > now() - interval '24 hours') as held_24h,
+                                   count(*) filter (where status in ('queued','pending','sending')) as queued from wa_outbox where route=%s""", (wa.route(),))
+    s = get_settings()
+    return {**h, "provider": wa.provider(), **q, "limit_hour": s.waha_max_per_hour_total}

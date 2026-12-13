@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, fmtDateTime } from "../../../lib/api";
 import { Msg, Page } from "../../../components/ui";
+import WhatsAppHealth from "../../../components/WhatsAppHealth";
 
 const MODES = [
   { v: "ai_auto", label: "AI Automatic", hint: "The AI answers every message." },
@@ -58,6 +59,7 @@ export default function Inbox() {
         <button className={`btn ai-switch ${ai ? "on" : "off"}`} onClick={toggleAi} title="Pauses all AI answers without changing any conversation's mode">AI {ai ? "ON" : "OFF"}</button>
       </>}>
       <Msg m={msg} />
+      <WhatsAppHealth />
       {!ai && <div className="alert warn">The AI is switched <b>OFF</b> globally: it answers nobody. Patient messages still arrive here. Conversation modes are unchanged and apply again when you switch it back on.</div>}
       <div className="inbox">
         <div className="card inbox-list">
@@ -161,7 +163,7 @@ function Thread({ sid, staff, actor, onChanged }) {
             <option value="">Nobody</option>{staff.map((s) => <option key={s.id}>{s.name}</option>)}</select></label>
       </div>
       <Msg m={msg} />
-      {failed.length > 0 && <div className="alert err">A message to this patient could not be delivered on WhatsApp: {failed[0].error}. WhatsApp only allows free-text replies within 24 hours of the patient's last message. Ask the patient to message again, or call them.</div>}
+      {failed.length > 0 && <div className="alert err">A message to this patient was not delivered on WhatsApp: {failed[0].error}</div>}
 
       <div className="tmsgs">
         {timeline.map((x, i) => x.e ? <div key={"e" + i} className="ev">{EVENT_TEXT[x.e.action](x.e)} · {fmtDateTime(x.e.created_at)}</div> : (

@@ -64,15 +64,31 @@ means the backend could not send (`WAHA HTTP 401` = wrong `WAHA_API_KEY`).
   hides a number (`@lid` ids), the backend asks WAHA for it; if it stays hidden the chat still works, just unlinked.
 - Duplicate webhook deliveries are ignored; the webhook rejects calls without the HMAC signature (or `?token=<secret>`).
 - If the session is disconnected, replies are retried for a few minutes and then shown as failed in the Inbox.
-- **Anti-blocking** (follows WAHA's "How to avoid blocking"): every reply is sent like a person would: mark the message
-  *seen* → show *typing…* for a random time based on the message length (2–8 s) → stop typing → send. Several messages to the
-  same chat go one at a time with a random 2–5 s pause; the clinic number never sends two messages in the same second; at most
-  30 messages per chat per hour (safety cap); the bot only ever replies to people who wrote first (no broadcasts). If WhatsApp
-  limits the number (errors 463/475, "CAPPED") nothing is retried: the Inbox shows it — wait, don't restart or re-scan.
-  Tunable in the backend variables: `WAHA_TYPING`, `WAHA_TYPING_MIN_SECONDS`, `WAHA_TYPING_MAX_SECONDS`, `WAHA_GAP_MIN_SECONDS`,
-  `WAHA_GAP_MAX_SECONDS`, `WAHA_GLOBAL_GAP_SECONDS`, `WAHA_MAX_PER_CHAT_PER_HOUR`.
+- **Anti-blocking** (follows WAHA's "How to avoid blocking" page, point by point):
+  - **Only replies.** The number never starts a chat. Staff replies and appointment messages go only to people who wrote in
+    the last **7 days** (**24 hours** while WhatsApp shows a warning); otherwise they are held back and the Inbox says why
+    ("call them instead"). Someone who never wrote can never be messaged.
+  - **Like a person:** mark *seen* → *typing…* for a random time based on the length (2–8 s) → stop typing → send.
+  - **Not too many:** max **4 messages in a row** without the patient answering; one chat is sent one message at a time with a
+    random 2–5 s pause; never two sends in the same second; max **30 per chat per hour**; max **120 per hour** for the whole
+    number (above that, messages wait and go out later, nothing is lost).
+  - **No bursts after downtime:** messages older than **15 minutes** (backlog when WAHA reconnects) are saved for staff but
+    get no automatic reply.
+  - **No bot ping-pong / floods:** **15 messages in 5 minutes** from one chat switches that chat to Human Only automatically.
+    Several photos in a row get one "please type" notice, not one each. Groups, status, channels are never answered.
+  - **WhatsApp's own limits are watched:** the Inbox shows the number's health (connected, FIRST/SECOND_WARNING, CAPPED,
+    reach-out timelock). Errors 463/475 are never retried. **Do not restart, log out or re-scan** when limited: it lifts by itself.
+  - **Patients write first:** "Chat on WhatsApp" buttons (wa.me link with "Hi") on the website and the web chat, shown only
+    while the number is connected.
+  - **One sender per queue:** each queued message records which backend/number it belongs to (`route`); a test backend or a
+    second deployment on the same database can never send through this number.
+  - All limits are backend variables: `WAHA_REPLY_WINDOW_DAYS`, `WAHA_MAX_UNANSWERED`, `WAHA_MAX_PER_CHAT_PER_HOUR`,
+    `WAHA_MAX_PER_HOUR_TOTAL`, `WAHA_MAX_MESSAGE_AGE_MINUTES`, `WAHA_LOOP_MESSAGES`, `WAHA_TYPING`, `WAHA_TYPING_MIN_SECONDS`,
+    `WAHA_TYPING_MAX_SECONDS`, `WAHA_GAP_MIN_SECONDS`, `WAHA_GAP_MAX_SECONDS`, `WAHA_GLOBAL_GAP_SECONDS`.
+  - **Your part:** profile picture, name and status on the clinic number; never use it for bulk/marketing messages; keep the
+    WAHA dashboard logged in (don't log out to "fix" things).
 - Replies go back to the exact chat id the patient wrote from (also `@lid`), as WAHA recommends.
-- Tested with `python scripts/waha_test.py` (fake WAHA, 28 checks).
+- Tested with `python scripts/waha_test.py` (fake WAHA, 40 checks). Database: run `supabase/migrations/005_wa_outbox_route.sql`.
 
 ---
 

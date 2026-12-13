@@ -67,6 +67,12 @@ class Settings(BaseSettings):
     waha_gap_max_seconds: float = 5.0
     waha_global_gap_seconds: float = 1.0     # at least this long between any two sends from the clinic number
     waha_max_per_chat_per_hour: int = 30     # safety cap (a loop or flood can never spam one person)
+    waha_max_per_hour_total: int = 120       # the whole number: above this, messages wait (sent later, never dropped)
+    waha_reply_window_days: int = 7          # staff/appointment messages only to people who wrote within this many days
+    waha_max_unanswered: int = 4             # at most this many messages in a row without the patient answering
+    waha_max_message_age_minutes: int = 15   # older incoming messages (e.g. backlog after WAHA reconnects) get no auto-reply
+    waha_loop_messages: int = 15             # this many incoming messages in 5 minutes = a bot/flood: AI is paused for that chat
+    waha_health_cache_seconds: int = 60
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
