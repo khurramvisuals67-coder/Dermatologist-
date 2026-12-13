@@ -8,7 +8,7 @@ from fastapi.responses import PlainTextResponse
 from ..config import get_settings
 from ..services import whatsapp as wa
 
-router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp (Meta webhook)"])
+router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp (Meta / WAHA webhooks)"])
 log = logging.getLogger("clinicflow.whatsapp")
 
 
@@ -38,6 +38,26 @@ async def receive(request: Request, background: BackgroundTasks):
     if payload.get("object") != "whatsapp_business_account":
         return {"ok": True}
     messages = wa.extract_messages(payload)
+    if messages:
+        background.add_task(wa.handle_batch, messages)
+    return {"ok": True}
+
+
+@router.post("/waha")
+async def receive_waha(request: Request, background: BackgroundTasks, token: str | None = Query(default=None)):
+    """Webhook for a self-hosted WAHA gateway (WHATSAPP_HOOK_URL on the WAHA service points here)."""
+    if not get_settings().waha_webhook_secret:
+        raise HTTPException(503, "WAHA is not configured (WAHA_WEBHOOK_SECRET missing).")
+    raw = await request.body()
+    if not wa.waha_valid(raw, request.headers.get("x-webhook-hmac"), token):
+        raise HTTPException(403, "Bad signature")
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if event.get("event") == "session.status":
+        log.info("WAHA session %s: %s", event.get("session"), (event.get("payload") or {}).get("status"))
+    messages = wa.waha_extract(event) if isinstance(event, dict) else []
     if messages:
         background.add_task(wa.handle_batch, messages)
     return {"ok": True}

@@ -40,9 +40,9 @@ export default function Privacy() {
         <h2>Service providers</h2>
         <p>We use trusted providers to run this service. They process information only on our behalf:</p>
         <ul>
-          <li><b>Meta (WhatsApp Business Platform):</b> delivers WhatsApp messages. Use of WhatsApp is also covered by WhatsApp&apos;s and Meta&apos;s own privacy policies.</li>
+          <li><b>WhatsApp:</b> carries the messages you send us on WhatsApp. We connect our clinic number through a messaging gateway that we host ourselves (on Railway). Your use of WhatsApp is also covered by WhatsApp&apos;s own privacy policy.</li>
           <li><b>Supabase:</b> stores our database (hosted in India).</li>
-          <li><b>Railway and Vercel:</b> host the application and the website.</li>
+          <li><b>Railway and Vercel:</b> host the application, the WhatsApp gateway and the website.</li>
           <li><b>Groq:</b> processes message text for the automated assistant, as described above.</li>
         </ul>
         <p>We may also disclose information if the law requires it.</p>

@@ -1,4 +1,4 @@
-"""WhatsApp Cloud API channel (Meta).
+"""WhatsApp channel: Meta Cloud API, or a self-hosted WAHA gateway (WAHA_URL set; see WHATSAPP.md).
 
 Inbound  : Meta POSTs to /api/whatsapp/webhook -> verify signature -> save once (dedupe by message id) -> the SAME chat engine
            as the website (channel="whatsapp": numbered options, step-by-step booking) -> reply queued in `wa_outbox`.
@@ -7,11 +7,14 @@ Outbound : everything the clinic sends (AI reply, staff reply from the Inbox, ap
            (status 'failed' + reason) so staff can see why a patient did not receive something.
 The AI / Human conversation modes apply exactly as on the website: Human Only chats are saved and shown in the Inbox, and
 nothing is auto-replied.
+With WAHA, `wa_id` is WAHA's chat id ("923001234567@c.us", or "<id>@lid" when WhatsApp hides the number).
 """
 import hashlib
 import hmac
 import logging
+import re
 import threading
+from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -26,9 +29,29 @@ MAX_ATTEMPTS = 5
 MAX_BODY = 3900            # WhatsApp text limit is 4096 characters
 
 
+def provider() -> str:
+    s = get_settings()
+    p = (s.whatsapp_provider or "auto").lower()
+    if p in ("meta", "waha"):
+        return p
+    return "waha" if s.waha_url else "meta"
+
+
 def configured() -> bool:
     s = get_settings()
+    if provider() == "waha":
+        return bool(s.waha_url)
     return bool(s.whatsapp_access_token and s.whatsapp_phone_number_id)
+
+
+def phone_of(wa_id: str | None) -> str | None:
+    """Digits of the phone number behind a chat id, if visible ('923001234567@c.us' -> '923001234567'; '@lid' -> None)."""
+    if not wa_id:
+        return None
+    if "@" not in wa_id:
+        return wa_id if wa_id.isdigit() else None
+    user, server = wa_id.split("@", 1)
+    return user if server in ("c.us", "s.whatsapp.net") and user.isdigit() else None
 
 
 # ------------------------------------------------------------------ webhook security
@@ -65,22 +88,108 @@ def extract_messages(payload: dict) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ WAHA (self-hosted gateway)
+def waha_valid(raw_body: bytes, hmac_header: str | None, token: str | None) -> bool:
+    """WAHA signs the body with HMAC-SHA512 (X-Webhook-Hmac) when WHATSAPP_HOOK_HMAC_KEY is set; a ?token= in the hook URL
+    is accepted as well. Without WAHA_WEBHOOK_SECRET nothing is accepted."""
+    secret = get_settings().waha_webhook_secret
+    if not secret:
+        return False
+    if hmac_header:
+        expected = hmac.new(secret.encode(), raw_body, hashlib.sha512).hexdigest()
+        if hmac.compare_digest(expected, hmac_header.strip().lower()):
+            return True
+    return bool(token) and hmac.compare_digest(token, secret)
+
+
+_ALT_KEYS = {"senderalt", "remotejidalt", "participantalt", "sender_pn", "senderpn"}
+
+
+def _jid_phone(v) -> str | None:
+    """'923001234567@s.whatsapp.net' / '923001234567:12@s.whatsapp.net' / '923001234567@c.us' -> '923001234567'."""
+    if not isinstance(v, str) or v.count("@") != 1:
+        return None
+    user, server = v.split("@")
+    user = user.split(":")[0]
+    return user if server in ("s.whatsapp.net", "c.us") and user.isdigit() and 8 <= len(user) <= 15 else None
+
+
+def _find_phone_jid(obj, depth: int = 0) -> str | None:
+    """Look inside WAHA's engine-specific `_data` for the SENDER's phone jid (keys like SenderAlt / remoteJidAlt only:
+    a generic search could pick up the clinic's own number)."""
+    if depth > 4 or not isinstance(obj, (dict, list)):
+        return None
+    items = obj.items() if isinstance(obj, dict) else ((None, v) for v in obj)
+    for k, v in items:
+        if isinstance(k, str) and k.lower() in _ALT_KEYS and _jid_phone(v):
+            return _jid_phone(v)
+        found = _find_phone_jid(v, depth + 1)
+        if found:
+            return found
+    return None
+
+
+def _waha_headers() -> dict:
+    key = get_settings().waha_api_key
+    return {"X-Api-Key": key} if key else {}
+
+
+def _lid_to_phone(lid: str) -> str | None:
+    s = get_settings()
+    try:
+        r = httpx.get(f"{s.waha_url.rstrip('/')}/api/{s.waha_session}/lids/{quote(lid, safe='')}", headers=_waha_headers(), timeout=8)
+        if r.status_code == 200:
+            return phone_of((r.json() or {}).get("pn"))
+    except Exception:
+        pass
+    return None
+
+
+def waha_extract(event: dict) -> list[dict]:
+    """A WAHA 'message' event -> [{id, wa_id, name, text, kind, phone}]. Our own messages, groups, status and channels are ignored."""
+    if event.get("event") != "message" or (event.get("session") or "default") != get_settings().waha_session:
+        return []
+    p = event.get("payload") or {}
+    chat_id, mid = p.get("from") or "", p.get("id")
+    if not mid or not chat_id or p.get("fromMe") or not chat_id.endswith(("@c.us", "@lid", "@s.whatsapp.net")):
+        return []
+    data = p.get("_data") or {}
+    info = data.get("Info") if isinstance(data.get("Info"), dict) else {}
+    name = data.get("notifyName") or data.get("pushName") or info.get("PushName") or None
+    text = (p.get("body") or "").strip()
+    kind = "text" if text else ("media" if p.get("hasMedia") else (p.get("type") or data.get("type") or "unsupported"))
+    phone = phone_of(chat_id) or _find_phone_jid(data)
+    return [{"id": mid, "wa_id": chat_id, "name": name, "text": text, "kind": kind, "phone": phone}]
+
+
+def _canonical(m: dict) -> None:
+    """One chat per person: when the number is known, talk to '<number>@c.us' (WhatsApp may also show the person as '@lid')."""
+    if provider() != "waha":
+        m.setdefault("phone", m["wa_id"])
+        return
+    if not m.get("phone") and m["wa_id"].endswith("@lid"):
+        m["phone"] = _lid_to_phone(m["wa_id"])
+    if m.get("phone"):
+        m["wa_id"] = f"{m['phone']}@c.us"
+
+
 # ------------------------------------------------------------------ conversation <-> phone number
-def get_or_create_session(c, wa_id: str, name: str | None) -> dict:
+def get_or_create_session(c, wa_id: str, name: str | None, phone: str | None = None) -> dict:
     s = fetch_one(c, "select * from chat_sessions where wa_id=%s", (wa_id,))
     if s:
         return s
+    phone = phone or phone_of(wa_id)
     row = c.execute("""insert into chat_sessions (wa_id, contact_phone, contact_name, state) values (%s,%s,%s,'{"channel":"whatsapp"}')
                        on conflict (wa_id) where wa_id is not null do nothing returning *""",
-                    (wa_id, normalize_phone(wa_id), (name or None))).fetchone()
+                    (wa_id, normalize_phone(phone) or phone, (name or None))).fetchone()
     s = row or fetch_one(c, "select * from chat_sessions where wa_id=%s", (wa_id,))
     # Meta has already proven this number belongs to the sender, so a number that matches a patient IS that patient
     # (there is no OTP box on WhatsApp): the chat is linked, marked registered and handled by staff (Human Only default).
-    patient = fetch_one(c, "select id, full_name from patients where phone_normalized=%s", (normalize_phone(wa_id),))
+    patient = fetch_one(c, "select id, full_name from patients where phone_normalized=%s", (normalize_phone(phone),)) if normalize_phone(phone) else None
     if patient:
         c.execute("update chat_sessions set verified_patient_id=%s, verified_at=now() where id=%s and verified_patient_id is null",
                   (patient["id"], s["id"]))
-        convctl.identify(c, s["id"], wa_id, patient["full_name"], registered=True)
+        convctl.identify(c, s["id"], phone, patient["full_name"], registered=True)
     return fetch_one(c, "select * from chat_sessions where id=%s", (s["id"],))
 
 
@@ -116,8 +225,33 @@ def _graph_url() -> str:
     return f"{s.whatsapp_graph_base.rstrip('/')}/{s.whatsapp_api_version}/{s.whatsapp_phone_number_id}/messages"
 
 
+def _send_waha(chat_id: str, body: str) -> tuple[str, str | None, str | None]:
+    s = get_settings()
+    if "@" not in chat_id:
+        chat_id += "@c.us"
+    try:
+        r = httpx.post(f"{s.waha_url.rstrip('/')}/api/sendText", timeout=20, headers=_waha_headers(),
+                       json={"session": s.waha_session, "chatId": chat_id, "text": body, "linkPreview": False})
+    except Exception as e:
+        return "retry", None, type(e).__name__
+    if r.status_code in (200, 201):
+        try:
+            j = r.json()
+            mid = j.get("id") if isinstance(j, dict) else None
+            return "sent", (mid.get("_serialized") if isinstance(mid, dict) else mid), None
+        except Exception:
+            return "sent", None, None
+    msg = f"WAHA HTTP {r.status_code}: {r.text[:250]}"
+    # 401/403 = wrong WAHA_API_KEY; 404 = unknown chat. 422/5xx/429 usually mean the session is (re)connecting: retry.
+    if r.status_code in (422, 429) or r.status_code >= 500:
+        return "retry", None, msg
+    return "failed", None, msg
+
+
 def _send(wa_id: str, body: str) -> tuple[str, str | None, str | None]:
     """-> ('sent'|'retry'|'failed', whatsapp message id, error text)."""
+    if provider() == "waha":
+        return _send_waha(wa_id, body)
     s = get_settings()
     try:
         r = httpx.post(_graph_url(), timeout=15, headers={"Authorization": f"Bearer {s.whatsapp_access_token}"},
@@ -182,7 +316,9 @@ def handle_inbound(m: dict) -> None:
         with conn() as c:
             if not is_new_message(c, m["id"], m["wa_id"]):
                 return                                                   # Meta retried: already handled
-            sess = get_or_create_session(c, m["wa_id"], m["name"])
+        _canonical(m)                                                    # WAHA: may ask the gateway for the number behind an @lid
+        with conn() as c:
+            sess = get_or_create_session(c, m["wa_id"], m["name"], m.get("phone"))
         try:
             sa.rate_limit(f"wa:{m['wa_id']}", get_settings().whatsapp_messages_per_minute, 60)
         except Exception:
@@ -198,7 +334,7 @@ def handle_inbound(m: dict) -> None:
                     enqueue(c, sess["id"], m["wa_id"], note, "ai")
             kick()
             return
-        out = chat_service.process_message(sess["id"], m["text"], channel="whatsapp", sender_phone=m["wa_id"])
+        out = chat_service.process_message(sess["id"], m["text"], channel="whatsapp", sender_phone=m.get("phone"))
         if out.get("reply"):
             with conn() as c:
                 enqueue(c, sess["id"], m["wa_id"], out["text"] or out["reply"], "ai")

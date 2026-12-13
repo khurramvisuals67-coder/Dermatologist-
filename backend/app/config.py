@@ -52,6 +52,14 @@ class Settings(BaseSettings):
     whatsapp_graph_base: str = "https://graph.facebook.com"
     whatsapp_messages_per_minute: int = 20   # per sender; the excess is ignored
 
+    # WhatsApp through a self-hosted WAHA gateway (https://waha.devlike.pro). Setting WAHA_URL switches the channel
+    # from Meta to WAHA (WHATSAPP_PROVIDER=auto). Webhook from WAHA: POST /api/whatsapp/waha
+    whatsapp_provider: str = "auto"          # auto | meta | waha
+    waha_url: str = ""                       # e.g. https://waha-production.up.railway.app (no trailing slash)
+    waha_api_key: str = ""                   # same value as WAHA_API_KEY on the WAHA service (sent as X-Api-Key)
+    waha_session: str = "default"
+    waha_webhook_secret: str = ""            # same value as WHATSAPP_HOOK_HMAC_KEY on WAHA (and/or ?token= in the hook URL)
+
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
     scheduler_interval_minutes: int = 15

@@ -1,4 +1,75 @@
-# Connecting WhatsApp (Meta Cloud API)
+# Connecting WhatsApp
+
+Two ways are supported. **WAHA is the one in use** (set `WAHA_URL` on the backend); the Meta Cloud API section further down
+stays as an alternative.
+
+# Option A: WAHA gateway on Railway (recommended here)
+
+```
+patient's WhatsApp ─▶ your clinic WhatsApp number (phone) ─▶ WAHA service (Railway) ─webhook─▶ backend /api/whatsapp/waha ─▶ same chat engine
+patient's WhatsApp ◀─ your clinic WhatsApp number ◀──────── WAHA  /api/sendText ◀────────────── backend (AI reply, staff reply, appointment updates)
+```
+WAHA (https://waha.devlike.pro) logs in to a normal WhatsApp number like WhatsApp Web (you scan a QR code once) and turns it
+into an HTTP API. No Meta business account, no templates, no 24-hour window.
+
+> **Risk:** WAHA is not an official WhatsApp product. WhatsApp can block numbers it sees as automated, especially for bulk or
+> unsolicited messages. Use a dedicated clinic number, only reply to people who message you, and keep a backup plan (Option B).
+
+## 1. Add the WAHA service to the same Railway project
+Railway → your project → **+ Create → Docker Image** → `devlikeapro/waha:latest`. Then on the new service:
+- **Volumes → Add volume**, mount path **`/app/.sessions`** (keeps the WhatsApp login after redeploys; without it you must
+  scan the QR again every deploy).
+- **Variables** (make up long random values for the secrets):
+
+| Variable | Value |
+|---|---|
+| `PORT` | `3000` |
+| `WAHA_API_KEY` | a random secret (the backend uses the same value) |
+| `WAHA_DASHBOARD_USERNAME` / `WAHA_DASHBOARD_PASSWORD` | your login for the WAHA dashboard |
+| `WHATSAPP_SWAGGER_USERNAME` / `WHATSAPP_SWAGGER_PASSWORD` | same as the dashboard login |
+| `WHATSAPP_DEFAULT_ENGINE` | `GOWS` (light; `WEBJS` needs Chrome and more memory) |
+| `WHATSAPP_HOOK_URL` | `https://dermatologist-production.up.railway.app/api/whatsapp/waha` |
+| `WHATSAPP_HOOK_EVENTS` | `message,session.status` |
+| `WHATSAPP_HOOK_HMAC_KEY` | a random secret (the backend uses the same value) |
+| `WHATSAPP_RESTART_ALL_SESSIONS` | `True` (reconnects the session after a redeploy) |
+
+- **Settings → Networking → Generate Domain**, target port **3000**. You need it to open the dashboard and scan the QR.
+- Choose the same region as the backend.
+
+## 2. Add three variables to the backend service, then redeploy it
+| Variable | Value |
+|---|---|
+| `WAHA_URL` | the WAHA domain from step 1, e.g. `https://waha-production-xxxx.up.railway.app` (no `/` at the end) |
+| `WAHA_API_KEY` | same as on WAHA |
+| `WAHA_WEBHOOK_SECRET` | same as `WHATSAPP_HOOK_HMAC_KEY` on WAHA |
+
+(`WAHA_SESSION` defaults to `default`. The Meta `WHATSAPP_*` variables are not needed.)
+
+## 3. Connect the clinic's WhatsApp number
+Open `https://<waha domain>/dashboard`, log in, enter the API key when it asks, **start the `default` session**, then on the
+clinic phone: WhatsApp → **Linked devices → Link a device** → scan the QR. The session should turn **WORKING**.
+
+## 4. Test
+From another phone, send "hi" to the clinic number. You should get the menu back, and the chat appears in the dashboard
+**Inbox** with the WhatsApp tag.
+If nothing comes back: WAHA dashboard → session status; Railway → backend logs (look for `WAHA session default: WORKING` and
+`/api/whatsapp/waha` 200; a 403 there means `WAHA_WEBHOOK_SECRET` ≠ `WHATSAPP_HOOK_HMAC_KEY`); Inbox → a red delivery error
+means the backend could not send (`WAHA HTTP 401` = wrong `WAHA_API_KEY`).
+
+## How it behaves with WAHA
+- Same brain and the same AI/Human modes, global AI switch and Inbox as the website and the Meta option.
+- Only direct chats are answered. Groups, status updates, channels and messages sent from the clinic phone itself are ignored.
+  (Staff can still reply from the phone; those messages are not shown in the Inbox.)
+- Patients are recognised by number: a number matching a patient record is linked and starts on **Human Only**. When WhatsApp
+  hides a number (`@lid` ids), the backend asks WAHA for it; if it stays hidden the chat still works, just unlinked.
+- Duplicate webhook deliveries are ignored; the webhook rejects calls without the HMAC signature (or `?token=<secret>`).
+- If the session is disconnected, replies are retried for a few minutes and then shown as failed in the Inbox.
+- Tested with `python scripts/waha_test.py` (fake WAHA, 24 checks).
+
+---
+
+# Option B: Meta WhatsApp Cloud API (official)
+
 
 ```
 patient's WhatsApp ──▶ Meta ──webhook──▶ Railway backend  /api/whatsapp/webhook ──▶ same chat engine as the website
