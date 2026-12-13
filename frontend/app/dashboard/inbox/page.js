@@ -137,6 +137,10 @@ function Thread({ sid, staff, actor, onChanged }) {
             {conv.patient_id && <> · <Link href={`/dashboard/patients/${conv.patient_id}`}>Open patient record</Link></>}
           </div>
         </div>
+        <button className={`btn ai-switch ${conv.mode === "ai_auto" || conv.mode === "shared" ? "on" : "off"}`} disabled={busy}
+          title="Turn the AI on or off for THIS conversation only (the AI button at the top is for all conversations)"
+          onClick={() => conv.mode === "ai_auto" || conv.mode === "shared" ? act("mode", { mode: "ai_paused", paused_minutes: null }) : act("return-to-ai", {})}>
+          AI {conv.mode === "ai_auto" || conv.mode === "shared" ? "ON" : "OFF"} for this chat</button>
         <span className={`pill ${conv.mode}`}>{conv.mode_label}</span>
       </div>
       <div className={`alert ${conv.ai_will_reply ? "ok" : "warn"}`} style={{ margin: "10px 0" }}>
