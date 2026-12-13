@@ -64,7 +64,15 @@ means the backend could not send (`WAHA HTTP 401` = wrong `WAHA_API_KEY`).
   hides a number (`@lid` ids), the backend asks WAHA for it; if it stays hidden the chat still works, just unlinked.
 - Duplicate webhook deliveries are ignored; the webhook rejects calls without the HMAC signature (or `?token=<secret>`).
 - If the session is disconnected, replies are retried for a few minutes and then shown as failed in the Inbox.
-- Tested with `python scripts/waha_test.py` (fake WAHA, 24 checks).
+- **Anti-blocking** (follows WAHA's "How to avoid blocking"): every reply is sent like a person would: mark the message
+  *seen* → show *typing…* for a random time based on the message length (2–8 s) → stop typing → send. Several messages to the
+  same chat go one at a time with a random 2–5 s pause; the clinic number never sends two messages in the same second; at most
+  30 messages per chat per hour (safety cap); the bot only ever replies to people who wrote first (no broadcasts). If WhatsApp
+  limits the number (errors 463/475, "CAPPED") nothing is retried: the Inbox shows it — wait, don't restart or re-scan.
+  Tunable in the backend variables: `WAHA_TYPING`, `WAHA_TYPING_MIN_SECONDS`, `WAHA_TYPING_MAX_SECONDS`, `WAHA_GAP_MIN_SECONDS`,
+  `WAHA_GAP_MAX_SECONDS`, `WAHA_GLOBAL_GAP_SECONDS`, `WAHA_MAX_PER_CHAT_PER_HOUR`.
+- Replies go back to the exact chat id the patient wrote from (also `@lid`), as WAHA recommends.
+- Tested with `python scripts/waha_test.py` (fake WAHA, 28 checks).
 
 ---
 

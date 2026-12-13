@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     waha_api_key: str = ""                   # same value as WAHA_API_KEY on the WAHA service (sent as X-Api-Key)
     waha_session: str = "default"
     waha_webhook_secret: str = ""            # same value as WHATSAPP_HOOK_HMAC_KEY on WAHA (and/or ?token= in the hook URL)
+    # Anti-blocking (WAHA "How to avoid blocking"): seen -> typing for a random, length-based time -> stop typing -> send.
+    waha_typing: bool = True
+    waha_typing_min_seconds: float = 2.0
+    waha_typing_max_seconds: float = 8.0
+    waha_gap_min_seconds: float = 2.0        # extra random pause between two messages to the same chat
+    waha_gap_max_seconds: float = 5.0
+    waha_global_gap_seconds: float = 1.0     # at least this long between any two sends from the clinic number
+    waha_max_per_chat_per_hour: int = 30     # safety cap (a loop or flood can never spam one person)
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True

@@ -25,11 +25,12 @@ from app.config import get_settings
 S = get_settings()
 BASE, SECRET, KEY = "http://127.0.0.1:8001", "test-hook-secret", "test-waha-key"
 SENT: list[dict] = []
+CALLS: list[tuple] = []        # (path, chatId, time) for sendSeen / startTyping / stopTyping / sendText
 ATTEMPTS: dict[str, int] = {}
 FAILS: list[str] = []
 NEW, BOOK, RETRY = "923991240001@c.us", "923991240002@c.us", "923991240500@c.us"
 LID_KNOWN, LID_PHONE, LID_UNKNOWN = "77001122334455@lid", "923991240003", "77009999999999@lid"
-TEST_IDS = [NEW, BOOK, RETRY, LID_KNOWN, LID_UNKNOWN, LID_PHONE + "@c.us"]
+TEST_IDS = [NEW, BOOK, RETRY, LID_KNOWN, LID_UNKNOWN, LID_PHONE + "@c.us", "77005555555555@lid"]
 
 
 class FakeWaha(BaseHTTPRequestHandler):
@@ -48,10 +49,13 @@ class FakeWaha(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
-        if self.path != "/api/sendText":
-            return self._out(404, {})
         if self.headers.get("x-api-key") != KEY:
             return self._out(401, {"message": "Unauthorized"})
+        CALLS.append((self.path, body.get("chatId"), time.time()))
+        if self.path in ("/api/sendSeen", "/api/startTyping", "/api/stopTyping"):
+            return self._out(201, {})
+        if self.path != "/api/sendText":
+            return self._out(404, {})
         to = body["chatId"]
         ATTEMPTS[to] = ATTEMPTS.get(to, 0) + 1
         if to == RETRY and ATTEMPTS[to] == 1:
@@ -102,7 +106,8 @@ def sent_to(cid):
 def main():
     env = dict(os.environ, WAHA_URL="http://127.0.0.1:8005", WAHA_API_KEY=KEY, WAHA_WEBHOOK_SECRET=SECRET, WHATSAPP_PROVIDER="auto",
                WHATSAPP_ACCESS_TOKEN="", WHATSAPP_PHONE_NUMBER_ID="", SCHEDULER_ENABLED="true",
-               RATE_LIMIT_IP_PER_MINUTE="100000", PYTHONIOENCODING="utf-8")
+               RATE_LIMIT_IP_PER_MINUTE="100000", PYTHONIOENCODING="utf-8",
+               WAHA_TYPING_MIN_SECONDS="1", WAHA_TYPING_MAX_SECONDS="2.5", WAHA_GAP_MIN_SECONDS="1", WAHA_GAP_MAX_SECONDS="2")
     fake = ThreadingHTTPServer(("127.0.0.1", 8005), FakeWaha)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     log = open(ROOT.parent / "logs" / "waha_test.log", "a", encoding="utf-8")
@@ -141,6 +146,13 @@ def main():
         check("unknown number gets an AI reply via WAHA", wait_for(lambda: sent_to(NEW)), str(SENT))
         first = sent_to(NEW)[0] if sent_to(NEW) else {}
         check("reply uses the configured session and numbered options", first.get("session") == "default" and "1." in first.get("text", ""), str(first)[:150])
+        seq = [c for c in CALLS if c[1] == NEW]
+        paths = [c[0] for c in seq]
+        ok = "/api/sendText" in paths and paths.index("/api/sendSeen") < paths.index("/api/startTyping") < paths.index("/api/stopTyping") < paths.index("/api/sendText")
+        check("anti-block: seen -> typing -> stop typing -> send, in that order", ok, str(paths[:6]))
+        t_start = next(c[2] for c in seq if c[0] == "/api/startTyping")
+        t_send = next(c[2] for c in seq if c[0] == "/api/sendText")
+        check("anti-block: 'typing...' is shown for at least 1 s before the reply", t_send - t_start >= 0.95, f"{t_send - t_start:.2f}s")
         n = len(sent_to(NEW))
         post(http, event(NEW, "hi", mid)); time.sleep(4)
         check("WAHA re-sending the same message does not get a second answer", len(sent_to(NEW)) == n)
@@ -153,16 +165,17 @@ def main():
         check("chat stored with the phone number, AI Automatic", row and row[0] == "ai_auto" and not row[1] and row[2] == "03991240001", str(row))
 
         # --- hidden numbers (@lid)
-        post(http, event(LID_KNOWN, "hi")); wait_for(lambda: sent_to(LID_PHONE + "@c.us"))
-        check("@lid with a known number: reply goes to <number>@c.us", sent_to(LID_PHONE + "@c.us") and not sent_to(LID_KNOWN), str(SENT[-2:]))
+        post(http, event(LID_KNOWN, "hi")); wait_for(lambda: sent_to(LID_KNOWN))
+        row = db.execute("select contact_phone from chat_sessions where wa_id=%s", (LID_KNOWN,)).fetchone()
+        check("@lid with a known number: reply goes back to the same @lid, number stored", sent_to(LID_KNOWN) and row and row[0] == "03991240003", str(row))
         n = len(sent_to(LID_PHONE + "@c.us"))
         post(http, event(LID_PHONE + "@c.us", "1")); wait_for(lambda: len(sent_to(LID_PHONE + "@c.us")) > n)
-        cnt = db.execute("select count(*) from chat_sessions where wa_id in (%s,%s)", (LID_KNOWN, LID_PHONE + "@c.us")).fetchone()[0]
-        check("same person as @lid and @c.us stays ONE chat", cnt == 1 and len(sent_to(LID_PHONE + "@c.us")) > n, f"chats={cnt}")
+        cnt = db.execute("select count(*) from chat_sessions where contact_phone='03991240003'").fetchone()[0]
+        check("same person as @lid and @c.us stays ONE chat (reply to the id used now)", cnt == 1 and len(sent_to(LID_PHONE + "@c.us")) > n, f"chats={cnt}")
         data = {"Info": {"PushName": "Alt Person", "SenderAlt": "923991240001:7@s.whatsapp.net"}}
-        post(http, event("77005555555555@lid", "hello again", data=data)); time.sleep(5)
-        check("@lid with SenderAlt in _data: joins the existing chat for that number", db.execute("select count(*) from chat_sessions where wa_id like '77005555555555%%'").fetchone()[0] == 0
-              and len(sent_to(NEW)) >= 4, str(sent_to(NEW)[-1:]))
+        post(http, event("77005555555555@lid", "hello again", data=data)); wait_for(lambda: sent_to("77005555555555@lid"))
+        check("@lid with SenderAlt in _data: joins the existing chat for that number",
+              db.execute("select count(*) from chat_sessions where contact_phone='03991240001'").fetchone()[0] == 1 and sent_to("77005555555555@lid"), str(SENT[-1:]))
         post(http, event(LID_UNKNOWN, "hi")); wait_for(lambda: sent_to(LID_UNKNOWN))
         row = db.execute("select contact_phone from chat_sessions where wa_id=%s", (LID_UNKNOWN,)).fetchone()
         check("@lid with no known number: replies to the @lid, no phone stored", sent_to(LID_UNKNOWN) and row and row[0] is None, str(row))
@@ -185,6 +198,8 @@ def main():
         post(http, event(BOOK, "2")); wait_for(lambda: len(sent_to(BOOK)) >= 4)
         last = sent_to(BOOK)[-1]["text"] if len(sent_to(BOOK)) >= 4 else ""
         check("booking by text is confirmed with a reference", "is booked for" in last and "Reference" in last, str([m["text"][:60] for m in sent_to(BOOK)]))
+        times = [c[2] for c in CALLS if c[1] == BOOK and c[0] == "/api/sendText"]
+        check("anti-block: one send at a time per chat, never two in the same second", all(b - a >= 0.9 for a, b in zip(times, times[1:])), str([round(b - a, 2) for a, b in zip(times, times[1:])]))
         check("booking saved for that number", db.execute("select count(*) from appointments a join patients p on p.id=a.patient_id where p.phone_normalized='03991240002'").fetchone()[0] == 1)
 
         # --- WAHA not ready (422) -> retried

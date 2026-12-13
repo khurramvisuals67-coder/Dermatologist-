@@ -12,8 +12,10 @@ With WAHA, `wa_id` is WAHA's chat id ("923001234567@c.us", or "<id>@lid" when Wh
 import hashlib
 import hmac
 import logging
+import random
 import re
 import threading
+import time
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
@@ -171,14 +173,58 @@ def waha_extract(event: dict) -> list[dict]:
 
 
 def _canonical(m: dict) -> None:
-    """One chat per person: when the number is known, talk to '<number>@c.us' (WhatsApp may also show the person as '@lid')."""
+    """Find the phone number behind the chat id. Replies always go back to the SAME id the person wrote from (WAHA advice);
+    get_or_create_session keeps one chat per person when the same number shows up as '@lid' and '@c.us'."""
     if provider() != "waha":
         m.setdefault("phone", m["wa_id"])
         return
     if not m.get("phone") and m["wa_id"].endswith("@lid"):
         m["phone"] = _lid_to_phone(m["wa_id"])
-    if m.get("phone"):
-        m["wa_id"] = f"{m['phone']}@c.us"
+
+
+# ------------------------------------------------------------------ WAHA: behave like a person (anti-blocking)
+_send_lock = threading.Lock()
+_last_send = [0.0]
+
+
+def _waha_post(path: str, body: dict, timeout: float = 8):
+    s = get_settings()
+    return httpx.post(f"{_waha_base()}{path}", timeout=timeout, headers=_waha_headers(), json={"session": s.waha_session, **body})
+
+
+def waha_seen(chat_id: str) -> None:
+    try:
+        _waha_post("/api/sendSeen", {"chatId": chat_id})
+    except Exception:
+        pass
+
+
+def _typing_seconds(body: str) -> float:
+    s = get_settings()
+    t = random.uniform(1.0, 2.0) + len(body) / random.uniform(25.0, 40.0)      # ~ a fast typist, never the same twice
+    return max(s.waha_typing_min_seconds, min(s.waha_typing_max_seconds, t))
+
+
+def _humanize_then_send(chat_id: str, body: str) -> tuple[str, str | None, str | None]:
+    s = get_settings()
+    if s.waha_typing:
+        waha_seen(chat_id)
+        try:
+            _waha_post("/api/startTyping", {"chatId": chat_id})
+        except Exception:
+            pass
+        time.sleep(_typing_seconds(body))
+        try:
+            _waha_post("/api/stopTyping", {"chatId": chat_id})
+        except Exception:
+            pass
+    with _send_lock:                                         # never two sends at the same instant from the clinic number
+        wait = s.waha_global_gap_seconds - (time.monotonic() - _last_send[0])
+        if wait > 0:
+            time.sleep(wait)
+        out = _send_waha(chat_id, body)
+        _last_send[0] = time.monotonic()
+    return out
 
 
 # ------------------------------------------------------------------ conversation <-> phone number
@@ -187,6 +233,13 @@ def get_or_create_session(c, wa_id: str, name: str | None, phone: str | None = N
     if s:
         return s
     phone = phone or phone_of(wa_id)
+    if provider() == "waha" and normalize_phone(phone):
+        # Same person, new id ('@c.us' <-> '@lid'): keep ONE chat and reply to the id they are using now.
+        old = fetch_one(c, "select id from chat_sessions where wa_id is not null and contact_phone=%s order by last_message_at desc nulls last limit 1",
+                        (normalize_phone(phone),))
+        if old:
+            c.execute("update chat_sessions set wa_id=%s where id=%s", (wa_id, old["id"]))
+            return fetch_one(c, "select * from chat_sessions where id=%s", (old["id"],))
     row = c.execute("""insert into chat_sessions (wa_id, contact_phone, contact_name, state) values (%s,%s,%s,'{"channel":"whatsapp"}')
                        on conflict (wa_id) where wa_id is not null do nothing returning *""",
                     (wa_id, normalize_phone(phone) or phone, (name or None))).fetchone()
@@ -250,6 +303,9 @@ def _send_waha(chat_id: str, body: str) -> tuple[str, str | None, str | None]:
         except Exception:
             return "sent", None, None
     msg = f"WAHA HTTP {r.status_code}: {r.text[:250]}"
+    if any(k in r.text for k in ("463", "475", "CAPPED", "imelock")):
+        # WhatsApp is limiting this number: do NOT retry/restart (WAHA docs); slow down instead.
+        return "failed", None, "WhatsApp limited the clinic number (reach-out timelock / message capping). Wait before sending more. " + msg[:150]
     # 401/403 = wrong WAHA_API_KEY; 404 = unknown chat. 422/5xx/429 usually mean the session is (re)connecting: retry.
     if r.status_code in (422, 429) or r.status_code >= 500:
         return "retry", None, msg
@@ -286,14 +342,51 @@ def flush_outbox(limit: int = 10) -> int:
     """Claim due messages (safe with several workers), send them, record the outcome. Returns how many were sent."""
     if not configured():
         return 0
+    waha = provider() == "waha"
+    busy = ("and wa_id not in (select wa_id from wa_outbox where status='sending' and claimed_at >= now() - interval '2 minutes')"
+            if waha else "")                                  # WAHA: one chat is sent by one worker at a time, in order
     with conn() as c:
-        rows = fetch_all(c, """update wa_outbox set status='sending', claimed_at=now(), attempts=attempts+1 where id in (
+        rows = fetch_all(c, f"""update wa_outbox set status='sending', claimed_at=now(), attempts=attempts+1 where id in (
                                  select id from wa_outbox
-                                 where (status='pending' and next_attempt_at <= now()) or (status='sending' and claimed_at < now() - interval '2 minutes')
-                                 order by created_at limit %s for update skip locked) returning id, wa_id, body, attempts""", (limit,))
+                                 where ((status='pending' and next_attempt_at <= now()) or (status='sending' and claimed_at < now() - interval '2 minutes'))
+                                 {busy}
+                                 order by created_at limit %s for update skip locked) returning id, wa_id, body, attempts, created_at""", (limit,))
+    if not waha:
+        return _deliver(rows, _send)
+    groups: dict[str, list] = {}
+    for r in sorted(rows, key=lambda r: r["created_at"]):
+        groups.setdefault(r["wa_id"], []).append(r)
+    results = []
+
+    def run(g):
+        try:
+            results.append(_deliver(g, _humanize_then_send, gap=True))
+        except Exception:
+            log.exception("WhatsApp (WAHA) delivery failed; the messages are retried after 2 minutes")
+    threads = [threading.Thread(target=run, args=(g,), daemon=True) for g in groups.values()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return sum(results)
+
+
+def _deliver(rows: list, sender, gap: bool = False) -> int:
+    s = get_settings()
     sent = 0
-    for r in rows:
-        status, mid, err = _send(r["wa_id"], r["body"])
+    for i, r in enumerate(rows):
+        if gap:
+            with conn() as c:
+                n = fetch_one(c, "select count(*) as n from wa_outbox where wa_id=%s and status='sent' and sent_at > now() - interval '1 hour'",
+                              (r["wa_id"],))["n"]
+            if n >= s.waha_max_per_chat_per_hour:
+                with conn() as c:
+                    c.execute("update wa_outbox set status='failed', error=%s where id=%s",
+                              (f"Not sent: safety limit of {s.waha_max_per_chat_per_hour} messages per chat per hour (protects the number from a block).", r["id"]))
+                continue
+            if i:
+                time.sleep(random.uniform(s.waha_gap_min_seconds, s.waha_gap_max_seconds))
+        status, mid, err = sender(r["wa_id"], r["body"])
         with conn() as c:
             if status == "sent":
                 c.execute("update wa_outbox set status='sent', sent_at=now(), wa_message_id=%s, error=null where id=%s", (mid, r["id"]))
@@ -302,6 +395,12 @@ def flush_outbox(limit: int = 10) -> int:
                 wait = timedelta(seconds=min(300, 5 * 3 ** (r["attempts"] - 1)))
                 c.execute("update wa_outbox set status='pending', error=%s, next_attempt_at=%s where id=%s",
                           (err, datetime.now(timezone.utc) + wait, r["id"]))
+                if gap:                                     # keep the order: the rest of this chat waits for this one
+                    rest = [x["id"] for x in rows[i + 1:]]
+                    if rest:
+                        c.execute("update wa_outbox set status='pending', attempts=greatest(attempts-1,0), next_attempt_at=%s where id = any(%s)",
+                                  (datetime.now(timezone.utc) + wait + timedelta(seconds=1), rest))
+                    break
             else:
                 c.execute("update wa_outbox set status='failed', error=%s where id=%s", (err, r["id"]))
                 log.warning("WhatsApp message not delivered: %s", err)
@@ -331,6 +430,8 @@ def handle_inbound(m: dict) -> None:
             sa.rate_limit(f"wa:{m['wa_id']}", get_settings().whatsapp_messages_per_minute, 60)
         except Exception:
             return                                                       # someone flooding: ignore the excess
+        if provider() == "waha" and get_settings().waha_typing and sess["mode"] in ("ai_auto", "shared"):
+            waha_seen(m["wa_id"])                                        # "send seen before processing" (WAHA anti-blocking)
         if not m["text"]:                                                # photo, voice note, location...
             lang = sess["language"] or "en"
             with conn() as c:
