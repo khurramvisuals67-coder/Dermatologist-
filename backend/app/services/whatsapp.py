@@ -129,6 +129,14 @@ def _find_phone_jid(obj, depth: int = 0) -> str | None:
     return None
 
 
+def _waha_base() -> str:
+    """WAHA_URL as typed in Railway, made safe: quotes/spaces/trailing '/' removed, https:// added if missing."""
+    u = (get_settings().waha_url or "").strip().strip('"').strip("'").strip().rstrip("/")
+    if u and "://" not in u:
+        u = "https://" + u
+    return u
+
+
 def _waha_headers() -> dict:
     key = get_settings().waha_api_key
     return {"X-Api-Key": key} if key else {}
@@ -137,7 +145,7 @@ def _waha_headers() -> dict:
 def _lid_to_phone(lid: str) -> str | None:
     s = get_settings()
     try:
-        r = httpx.get(f"{s.waha_url.rstrip('/')}/api/{s.waha_session}/lids/{quote(lid, safe='')}", headers=_waha_headers(), timeout=8)
+        r = httpx.get(f"{_waha_base()}/api/{s.waha_session}/lids/{quote(lid, safe='')}", headers=_waha_headers(), timeout=8)
         if r.status_code == 200:
             return phone_of((r.json() or {}).get("pn"))
     except Exception:
@@ -230,7 +238,7 @@ def _send_waha(chat_id: str, body: str) -> tuple[str, str | None, str | None]:
     if "@" not in chat_id:
         chat_id += "@c.us"
     try:
-        r = httpx.post(f"{s.waha_url.rstrip('/')}/api/sendText", timeout=20, headers=_waha_headers(),
+        r = httpx.post(f"{_waha_base()}/api/sendText", timeout=20, headers=_waha_headers(),
                        json={"session": s.waha_session, "chatId": chat_id, "text": body, "linkPreview": False})
     except Exception as e:
         return "retry", None, type(e).__name__
